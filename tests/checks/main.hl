@@ -1,0 +1,26 @@
+import std { file system }
+
+main {
+    path = temp_path(false)?
+    output = temp_path(false)?
+    pdf.create(path.clone(), "hello")?
+    pdf.edit(path.clone(), output.clone(), ["missing": "changed"], [pdf.Box { page: 1 x: 1.0 y: 1.0 width: 10.0 height: 10.0 }])?
+    if pdf.pages(output.clone())? != 1 {
+        exit(6)
+    }
+    remove_file(path)?
+    remove_file(output)?
+    set_env("TMPDIR", "/missing/format-temp")?
+    write_file("bad.pdf", "not a document")?
+    pdf.pages("bad.pdf") {
+        Ok(_) exit(4)
+        Err(_) {}
+    }
+    pdf.create("before.pdf", "Original")?
+    pdf.edit("before.pdf", "after.pdf", ["Original": "Replaced"], [])?
+    if pdf.pages("after.pdf")? != 1 {
+        exit(5)
+    }
+    unset_env("TMPDIR")?
+    print("pdf passed")
+}
