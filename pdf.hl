@@ -1,17 +1,113 @@
-import std.json
+import std { math file text }
 
 Box { page: I64 x: F64 y: F64 width: F64 height: F64 }
-Changes { source: Text output: Text swaps: [Text: Text] boxes: [Box] }
-Page { output: Text text: Text }
+
+fragment(input: Text, start: I64, end: I64) -> Text {
+    if end <= start {
+        return ""
+    }
+    input.part(start, end - 1).clone()
+}
+
+decimal(value: Text) -> Result<I64> {
+    if value.is_empty or value.size > 10 {
+        return Err("invalid document number")
+    }
+    n = 0
+    for byte in value.bytes {
+        if byte < '0' or byte > '9' {
+            return Err("invalid document number")
+        }
+        n = n * 10 + I64(byte) - 48
+    }
+    Ok(n)
+}
+
+padded(n: I64, width: I64) -> Text {
+    value = "{n}"
+    "0".repeat(width - value.size) + value
+}
+
+content_stream(data: [U8]) -> [U8] {
+    result = "<< /Length {data.count} >>\nstream\n".bytes
+    result += data
+    result += "\nendstream".bytes
+    result
+}
+
+Document {
+    objects: [I64: [U8]] = [:]
+    generations: [I64: I64] = [:]
+    contents: [I64: [U8]] = [:]
+    order: [I64] = []
+    root: I64 = 0
+    maximum: I64 = 0
+}
+
+Document {
+    put(id: I64, generation: I64, data: [U8]) -> Result {
+        if id <= 0 or id > 1000000 or generation >= 65535 {
+            return Err("invalid object reference")
+        }
+        maximum = max(maximum, id)
+        objects[id] = data
+        generations[id] = generation
+        Ok
+    }
+
+    save(output: Text) -> Result {
+        bytes = "%PDF-1.7\n".bytes
+        offsets = "0000000000 65535 f \n"
+        for id = 1..maximum + 1 {
+            if not objects.contains(id) {
+                offsets += "0000000000 00000 f \n"
+                continue
+            }
+            generation = generations[id]
+            offsets += "{padded(bytes.count, 10)} {padded(generation, 5)} n \n"
+            bytes += "{id} {generation} obj\n".bytes
+            bytes += objects[id].clone()
+            bytes += "\nendobj\n".bytes
+        }
+        start = bytes.count
+        bytes += "xref\n0 {maximum + 1}\n{offsets}trailer\n<< /Size {maximum + 1} /Root {root} {generations[root]} R >>\nstartxref\n{start}\n%%EOF\n".bytes
+        write_bytes(output, bytes)
+    }
+}
+
+win_ansi(text: Text) -> Result<[U8]> {
+    out: [U8] = []
+    extras = "€?‚ƒ„…†‡ˆ‰Š‹Œ?Ž??‘’“”•–—˜™š›œ?žŸ".characters
+    for ch in text.characters {
+        if ch.size == 1 {
+            out.append(ch.byte(0))
+        } else if ch.size == 2 and (ch.byte(0) == 194 or ch.byte(0) == 195) and (ch.byte(0) == 195 or ch.byte(1) >= 160) {
+            out.append(U8((I64(ch.byte(0)) - 194) * 64 + I64(ch.byte(1))))
+        } else {
+            index = extras.index_of(ch) else {
+                return Err("unsupported font encoding for {ch}")
+            }
+            out.append(U8(128 + index))
+        }
+    }
+    Ok(out)
+}
 
 create(output: Text, text: Text) -> Result {
-    formats.perform("pdf.create", json(Page { output: output text: text }))
+    doc = Document { root: 1 }
+    doc.put(1, 0, "<< /Type /Catalog /Pages 2 0 R >>".bytes)?
+    doc.put(2, 0, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".bytes)?
+    doc.put(3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".bytes)?
+    doc.put(4, 0, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".bytes)?
+    content = "BT\n/F1 12 Tf\n24 TL\n40 760 Td\n"
+    for line in text.lines {
+        content += "<{crypto.hex(win_ansi(line.clone())?)}> Tj\nT*\n"
+    }
+    doc.put(5, 0, content_stream((content + "ET\n").bytes))?
+    doc.save(output)
 }
 
 pages(source: Text) -> Result<I64> {
-    from_json<I64>(formats.invoke("pdf.pages", json(source))?)
-}
-
-edit(source: Text, output: Text, swaps: [Text: Text], boxes: [Box]) -> Result {
-    formats.perform("pdf.edit", json(Changes { source: source output: output swaps: swaps boxes: boxes }))
+    doc = load_document(source)?
+    Ok(doc.order.count)
 }

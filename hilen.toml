@@ -3,4 +3,6 @@ name = "pdf"
 version = "0.1.0"
 
 [dependencies]
-formats = { path = "../formats" }
+archive = { path = "../archive" }
+crypto = { path = "../crypto" }
+regex = { path = "../regex" }

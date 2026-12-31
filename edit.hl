@@ -1,0 +1,146 @@
+import std.text
+
+replace_bytes(data: [U8], pattern: [U8], replacement: [U8]) -> [U8] {
+    result: [U8] = []
+    at = 0
+    while at < data.count {
+        if at + pattern.count <= data.count and data[at] == pattern[0] and data.slice(at, at + pattern.count - 1) == pattern {
+            result += replacement.clone()
+            at += pattern.count
+        } else {
+            result.append(data[at])
+            at++
+        }
+    }
+    result
+}
+
+utf16(text: Text) -> [U8] {
+    result: [U8] = []
+    i = 0
+    while i < text.size {
+        code = I64(text.byte(i))
+        i++
+        if code >= 192 {
+            mask = if code < 224 {
+                31
+            } else if code < 240 {
+                15
+            } else {
+                7
+            }
+            code = code and mask
+            while i < text.size and (text.byte(i) and 192) == 128 {
+                code = code * 64 + (I64(text.byte(i)) and 63)
+                i++
+            }
+        }
+        if code < 65536 {
+            result.append(U8(code / 256))
+            result.append(U8(code % 256))
+        } else {
+            value = code - 65536
+            high = 55296 + value / 1024
+            low = 56320 + value % 1024
+            result += [U8(high / 256) U8(high % 256) U8(low / 256) U8(low % 256)]
+        }
+    }
+    result
+}
+
+update_text(raw: [U8], swaps: [Text: Text]) -> Result<[U8]> {
+    view = ascii_view(raw)?
+    shows = regex.compile("<([0-9a-fA-F]+)>[[:space:]]*Tj")?
+    result: [U8] = []
+    at = 0
+    for hit in shows.find_all(view)? {
+        hex = hit.groups[1].clone()!
+        if hex.size % 2 != 0 {
+            continue
+        }
+        data = crypto.unhex(hex.clone())?
+        original = data.clone()
+        for key in swaps.keys.sorted {
+            if data.count >= 2 and data[0] == 254 and data[1] == 255 {
+                data = replace_bytes(data, utf16(key.clone()), utf16(swaps[key].clone()))
+            } else {
+                data = replace_bytes(data, win_ansi(key.clone())?, win_ansi(swaps[key].clone())?)
+            }
+        }
+        if data != original {
+            if hit.start > at {
+                result += raw.slice(at, hit.start - 1).clone()
+            }
+            result += ("<" + crypto.hex(data) + "> Tj").bytes
+            at = hit.end
+        }
+    }
+    if at < raw.count {
+        result += raw.slice(at, raw.count - 1).clone()
+    }
+    for key in swaps.keys.sorted {
+        result = replace_bytes(result, utf16(key.clone()), utf16(swaps[key].clone()))
+    }
+    Ok(result)
+}
+
+edit(source: Text, output: Text, swaps: [Text: Text], boxes: [Box]) -> Result {
+    if swaps.contains("") {
+        return Err("empty search string")
+    }
+    doc = load_document(source)?
+    for box in boxes {
+        if box.page < 1 or box.page > doc.order.count {
+            return Err("invalid box page")
+        }
+    }
+    contents = regex.compile("/Contents[[:space:]]*(\\[[^]]*\\]|[0-9]+[[:space:]]+[0-9]+[[:space:]]+R)")?
+    refs = regex.compile("([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+R")?
+    edited = Set<I64>()
+    for page = 0..doc.order.count {
+        id = doc.order[page]
+        header = ascii_view(doc.objects[id])?
+        found = contents.search(header.clone(), 0)?
+        parts: [Text] = []
+        if found.is_some {
+            for ref in refs.find_all(found.clone()!.groups[1].clone()!)? {
+                target = decimal(ref.groups[1].clone()!)?
+                parts.append(ref.groups[0].clone()!.clone())
+                if swaps.keys.is_empty or not edited.insert(target) {
+                    continue
+                }
+                if not doc.contents.contains(target) {
+                    return Err("invalid page stream")
+                }
+                body = ascii_view(doc.objects[target])?
+                raw = stream_bytes(body.split("stream")[0].clone(), doc.contents[target].clone())?
+                changed = update_text(raw.clone(), swaps)?
+                if raw != changed {
+                    doc.objects[target] = content_stream(changed)
+                }
+            }
+        }
+        overlay = ""
+        for box in boxes {
+            if box.page == page + 1 {
+                overlay += "q 1 1 1 rg {box.x} {box.y} {box.width} {box.height} re f Q\n"
+            }
+        }
+        if not overlay.is_empty {
+            new_id = doc.maximum + 1
+            doc.put(new_id, 0, content_stream(overlay.bytes))?
+            parts.append("{new_id} 0 R")
+            replacement = "/Contents [" + parts.join(" ") + "]"
+            if found.is_some {
+                header = header.replace(found.clone()!.groups[0].clone()!, replacement)
+            } else {
+                end = header.last_index_of(">>") else {
+                    return Err("invalid page")
+                }
+                header = fragment(header, 0, end) + replacement + " >>"
+            }
+            doc.objects[id] = header.bytes
+        }
+    }
+    doc.save(output)
+}

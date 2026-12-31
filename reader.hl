@@ -1,0 +1,178 @@
+import std { math text file }
+
+ascii_view(data: [U8]) -> Result<Text> {
+    view = data.clone()
+    for i = 0..view.count {
+        if view[i] == 0 or view[i] > 127 {
+            view[i] = 32
+        }
+    }
+    Text.from_bytes(view)
+}
+
+capture_number(text: Text, pattern: Text) -> Result<I64> {
+    found = regex.compile(pattern)?.search(text, 0)? else {
+        return Err("missing document field {pattern}")
+    }
+    decimal(found.groups[1].clone()!)
+}
+
+stream_bytes(header: Text, bytes: [U8]) -> Result<[U8]> {
+    if not header.contains("/Filter") {
+        return Ok(bytes)
+    }
+    if header.contains("/FlateDecode") {
+        return archive.inflate(bytes)
+    }
+    Err("unsupported document compression")
+}
+
+Document {
+    unpack_stream(header: Text, bytes: [U8]) -> Result {
+        total = capture_number(header, "/N[[:space:]]+([0-9]+)")?
+        first = capture_number(header, "/First[[:space:]]+([0-9]+)")?
+        raw = stream_bytes(header, bytes)?
+        if first < 1 or first > raw.count {
+            return Err("invalid object stream")
+        }
+        list = Text.from_bytes(raw.slice(0, first - 1).clone())?.words
+        if list.count != total * 2 {
+            return Err("invalid compressed object count")
+        }
+        for i = 0..total {
+            id = decimal(list[i * 2].clone())?
+            start = first + decimal(list[i * 2 + 1].clone())?
+            end = raw.count
+            if i + 1 < total {
+                end = first + decimal(list[i * 2 + 3].clone())?
+            }
+            if start >= end or end > raw.count {
+                return Err("invalid compressed object length")
+            }
+            put(id, 0, raw.slice(start, end - 1).clone())?
+        }
+        Ok
+    }
+
+    walk(id: I64, seen: Set<I64>, depth: I64) -> Result {
+        if depth > 100 or not objects.contains(id) or not seen.insert(id) {
+            return Err("invalid page tree")
+        }
+        header = ascii_view(objects[id])?
+        if regex.compile("/Type[[:space:]]*/Page([^a-zA-Z]|$)")?.search(header.clone(), 0)?.is_some {
+            order.append(id)
+            return Ok
+        }
+        open = header.index_of("/Kids") else {
+            return Err("missing page list")
+        }
+        start = header.index_of("[", open) else {
+            return Err("invalid page list")
+        }
+        end = header.index_of("]", start) else {
+            return Err("invalid page list")
+        }
+        kids = fragment(header, start + 1, end).words
+        if kids.count % 3 != 0 {
+            return Err("invalid page references")
+        }
+        for i = 0..kids.count / 3 {
+            walk(decimal(kids[i * 3].clone())?, seen, depth + 1)?
+        }
+        Ok
+    }
+}
+
+load_document(path: Text) -> Result<Document> {
+    bytes = read_bytes(path)?
+    view = ascii_view(bytes)?
+    if not view.starts_with("%PDF-") or not view.contains("%%EOF") {
+        return Err("invalid document")
+    }
+    doc = Document {}
+    opening = regex.compile("([0-9]+)[[:space:]]+([0-9]+)[[:space:]]+obj[[:space:]]*")?
+    control = regex.compile("endobj|stream[[:space:]]")?
+    length = regex.compile("/Length[[:space:]]+([0-9]+)")?
+    at = 0
+    while at < view.size {
+        found = opening.search(view.clone(), at)? else {
+            break
+        }
+        id = decimal(found.groups[1].clone()!)?
+        generation = decimal(found.groups[2].clone()!)?
+        start = found.end
+        token = control.search(view.clone(), start)? else {
+            return Err("unterminated document object")
+        }
+        end = token.start
+        header = fragment(view, start, end)
+        if token.groups[0].clone()!.starts_with("stream") {
+            body = token.end
+            if body < view.size and view.byte(body - 1) == 13 and view.byte(body) == 10 {
+                body++
+            }
+            stop = view.index_of("endstream", body) else {
+                return Err("unterminated document stream")
+            }
+            count = stop - body
+            if count > 0 and view.byte(stop - 1) == 10 {
+                count--
+            }
+            if count > 0 and view.byte(body + count - 1) == 13 {
+                count--
+            }
+            length.search(header.clone(), 0)? {
+                Some(size) {
+                    n = decimal(size.groups[1].clone()!)?
+                    if n <= view.size - body {
+                        tail = fragment(view, body + n, min(body + n + 12, view.size)).trim
+                        if tail.starts_with("endstream") {
+                            count = n
+                            stop = body + n
+                        }
+                    }
+                }
+                None {}
+            }
+            if count < 0 or count > bytes.count - body {
+                return Err("invalid stream length")
+            }
+            end = view.index_of("endobj", stop) else {
+                return Err("unterminated stream object")
+            }
+            payload: [U8] = []
+            if count > 0 {
+                payload = bytes.slice(body, body + count - 1).clone()
+            }
+            if header.contains("/ObjStm") {
+                doc.unpack_stream(header, payload)?
+                at = end + 6
+                continue
+            }
+            doc.contents[id] = payload
+        }
+        if end <= start {
+            return Err("empty object")
+        }
+        doc.put(id, generation, bytes.slice(start, end - 1).clone())?
+        at = end + 6
+    }
+    trailer = view.last_index_of("startxref") else {
+        return Err("missing document trailer")
+    }
+    summary = fragment(view, 0, trailer)
+    root = summary.last_index_of("/Root") else {
+        return Err("missing document root")
+    }
+    if summary.contains("/Encrypt ") {
+        return Err("encrypted document")
+    }
+    doc.root = capture_number(fragment(summary, root, trailer), "/Root[[:space:]]+([0-9]+)")?
+    if not doc.objects.contains(doc.root) {
+        return Err("invalid document root")
+    }
+    catalog = ascii_view(doc.objects[doc.root])?
+    pages_id = capture_number(catalog, "/Pages[[:space:]]+([0-9]+)")?
+    doc.walk(pages_id, Set<I64>(), 0)?
+    Ok(doc)
+}

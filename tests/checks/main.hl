@@ -21,6 +21,11 @@ main {
     if pdf.pages("after.pdf")? != 1 {
         exit(5)
     }
+    write_bytes("compressed.pdf", embed_bytes("compressed.pdf"))?
+    pdf.edit("compressed.pdf", "edited.pdf", ["Original": "Updated"], [])?
+    if pdf.pages("edited.pdf")? != 1 {
+        exit(7)
+    }
     unset_env("TMPDIR")?
     print("pdf passed")
 }
