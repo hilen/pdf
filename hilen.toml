@@ -1,8 +1,8 @@
 [package]
 name = "pdf"
-version = "0.1.0"
+version = "0.1.4"
 
 [dependencies]
-archive = { path = "../archive" }
-crypto = { path = "../crypto" }
-regex = { path = "../regex" }
+archive = "0.1.5"
+crypto = "1.1.6"
+regex = "0.1.5"

@@ -2,4 +2,4 @@
 name = "pdf_checks"
 
 [dependencies]
-pdf = { path = "../.." }
+pdf = "0.1.4"
